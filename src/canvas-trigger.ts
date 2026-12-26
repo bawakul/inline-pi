@@ -160,6 +160,7 @@ export function prepareCanvasCallout(
 		})
 		.catch((err: Error) => {
 			console.error(`Inline Pi: canvas prompt failed: ${err.message}`);
+			new Notice(`Inline Pi couldn't send the question. ${err.message}`);
 		});
 
 	return { handle, nodeId };

@@ -1,5 +1,5 @@
 import type { App, Editor, TFile, View } from "obsidian";
-import { buildResponseCallout } from "./callout";
+import { buildCalloutHeader, buildResponseCallout } from "./callout";
 
 // Local Canvas API stubs — runtime shape per
 // github.com/Developer-Mike/obsidian-advanced-canvas/blob/main/src/@types/Canvas.d.ts
@@ -100,6 +100,10 @@ function escapeRegex(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function startsWithPendingCallout(text: string, query: string): boolean {
+	return text.split(/\r?\n/, 1)[0] === buildCalloutHeader(query);
+}
+
 /**
  * Replace a pending `> [!claude] {query}` callout block (one or more `>` lines)
  * with the response callout. Used by both writeCanvasReply (in-memory) and
@@ -110,9 +114,11 @@ function escapeRegex(s: string): string {
  * buildResponseCallout(query, ...) or buildErrorCallout(query, ...)) — opaque
  * to this helper.
  */
-function replacePendingCalloutText(text: string, query: string, response: string): string {
-	const pattern = new RegExp(`> \\[!claude\\] ${escapeRegex(query)}(\\n>.*)*`, "m");
-	return text.replace(pattern, response);
+function replacePendingCalloutText(text: string, query: string, response: string): string | null {
+	// The user may have removed or edited the header while pi was running.
+	const pattern = new RegExp(`^${escapeRegex(buildCalloutHeader(query))}$(?:\\r?\\n>.*)*`, "m");
+	const updated = text.replace(pattern, () => response);
+	return updated === text ? null : updated;
 }
 
 /**
@@ -290,7 +296,7 @@ export function writeCanvasReply(
 			if (
 				data?.type === "text"
 				&& typeof data.text === "string"
-				&& data.text.startsWith(`> [!claude] ${query}`)
+				&& startsWithPendingCallout(data.text, query)
 			) {
 				node = n;
 				break;
@@ -311,6 +317,7 @@ export function writeCanvasReply(
 	try {
 		const current = node.getData();
 		const newText = replacePendingCalloutText(current.text, query, response);
+		if (newText === null) return { ok: false, reason: "no-match" };
 		node.setData({ ...current, text: newText });
 		probe.canvas.requestSave();
 		return { ok: true };
@@ -365,7 +372,7 @@ export async function patchCanvasJson(
 						&& typeof n === "object"
 						&& n.type === "text"
 						&& typeof n.text === "string"
-						&& n.text.startsWith(`> [!claude] ${query}`),
+						&& startsWithPendingCallout(n.text, query),
 				);
 			}
 
@@ -374,7 +381,12 @@ export async function patchCanvasJson(
 				return data;
 			}
 
-			target.text = replacePendingCalloutText(target.text, query, response);
+			const newText = replacePendingCalloutText(target.text, query, response);
+			if (newText === null) {
+				result = { ok: false, reason: "no-match" };
+				return data;
+			}
+			target.text = newText;
 			return JSON.stringify(json, null, "\t");
 		} catch (error) {
 			result = { ok: false, reason: "parse-error", error };

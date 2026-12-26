@@ -341,7 +341,7 @@ describe("PiClient", () => {
 			const { client, awaitSettle } = createClientWithSettleTracking();
 
 			const firstQueued = vi.fn();
-			const firstId = await client.prompt("queue test alpha", { onQueued: firstQueued });
+			const firstId = await client.prompt("delayed queue test alpha", { onQueued: firstQueued });
 
 			// The first prompt is already active at pi, so the second one queues.
 			const secondQueued = vi.fn();
@@ -496,7 +496,8 @@ describe("PiClient", () => {
 			const aId = await client.prompt("slow-abort please");
 			// B is held behind the drain, so its prompt() promise is still pending. It
 			// rejects when the process dies — attach the handler right away.
-			const bPending = client.prompt("say happy").catch(() => undefined);
+			const onSettle = vi.fn();
+			const bPending = client.prompt("say happy", { onSettle }).catch(() => undefined);
 
 			// Drain is armed once A times out; kill pi while it is winding down.
 			await awaitSettle(aId);
@@ -512,6 +513,8 @@ describe("PiClient", () => {
 			expect(results.length).toBe(2);
 			expect(results[1].error).toBe(true);
 			expect(results[1].errorMessage).toContain("exited");
+			expect(onSettle).toHaveBeenCalledOnce();
+			expect(onSettle).toHaveBeenCalledWith(results[1]);
 
 			// A prompt enqueued right after the death must not be held by the stale
 			// drain flag (failActiveAndQueued clears it); without that, it would sit
@@ -563,6 +566,21 @@ describe("PiClient", () => {
 	});
 
 	describe("shutdown", () => {
+		it("settles every queued prompt even if one callout's editor is gone", async () => {
+			const { client } = createClientWithSettleTracking();
+			await client.prompt("never-settle");
+			const onSettle = vi.fn();
+			const waiting = Promise.allSettled([
+				client.prompt("first", { onSettle: () => { throw new Error("editor closed"); } }),
+				client.prompt("second", { onSettle }),
+			]);
+
+			await client.shutdown();
+			expect((await waiting).map((r) => r.status)).toEqual(["rejected", "rejected"]);
+			expect(onSettle).toHaveBeenCalledOnce();
+			expect(onSettle).toHaveBeenCalledWith(expect.objectContaining({ error: true }));
+		});
+
 		it("closes stdin and waits for process exit", async () => {
 			const client = new PiClient({
 				workingDirectory: __dirname,
@@ -658,19 +676,12 @@ describe("PiClient", () => {
 				},
 			});
 
-			// This should fail to spawn
-			try {
-				await client.prompt("test");
-			} catch {
-				// Expected to fail
-			}
-
-			// Wait for settle to complete (spawn errors are async)
-			await new Promise((resolve) => setTimeout(resolve, 100));
-
-			// Verify error settle
+			const onSettle = vi.fn();
+			await expect(client.prompt("test", { onSettle })).rejects.toThrow();
 			expect(settles.length).toBe(1);
 			expect(settles[0].error).toBe(true);
+			expect(onSettle).toHaveBeenCalledOnce();
+			expect(onSettle).toHaveBeenCalledWith(settles[0]);
 		});
 	});
 });

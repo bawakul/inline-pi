@@ -4,6 +4,7 @@ import {
 	EditorSuggest,
 	EditorSuggestContext,
 	EditorSuggestTriggerInfo,
+	Notice,
 	TFile,
 } from "obsidian";
 import type { InlinePiPluginLike } from "./types";
@@ -166,6 +167,7 @@ export class InlinePiSuggest extends EditorSuggest<string> {
 			})
 			.catch((err: Error) => {
 				console.error(`Inline Pi: prompt failed: ${err.message}`);
+				new Notice(`Inline Pi couldn't send the question. ${err.message}`);
 			});
 	}
 }

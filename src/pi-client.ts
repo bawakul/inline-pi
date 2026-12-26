@@ -785,9 +785,13 @@ export class PiClient {
 	private failActiveAndQueued(err: Error): void {
 		// No dispatch can follow a dead client: kill any in-flight drain timer.
 		this.clearDrain();
+		// Even a prompt that never became active already has a callout to settle.
+		const failed = this.queue.splice(0);
 		if (this.active) {
-			const req = this.active;
+			failed.unshift(this.active);
 			this.active = null;
+		}
+		for (const req of failed) {
 			if (req.timeoutHandle) clearTimeout(req.timeoutHandle);
 			req.reject(err);
 			const failResult: PiSettleResult = {
@@ -797,18 +801,12 @@ export class PiClient {
 				errorMessage: err.message,
 			};
 			this.opts.onSettle(req.id, failResult);
-			req.onSettle?.(failResult);
-		}
-		while (this.queue.length > 0) {
-			const req = this.queue.shift()!;
-			if (req.timeoutHandle) clearTimeout(req.timeoutHandle);
-			req.reject(err);
-			this.opts.onSettle(req.id, {
-				finalContent: "",
-				aborted: false,
-				error: true,
-				errorMessage: err.message,
-			});
+			try {
+				req.onSettle?.(failResult);
+			} catch (cause) {
+				// One stale editor must not strand the remaining prompts.
+				this.log(`could not settle callout ${req.id}: ${String(cause)}`);
+			}
 		}
 		this.setStatus("dead");
 	}

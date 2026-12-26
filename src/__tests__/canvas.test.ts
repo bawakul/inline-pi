@@ -529,6 +529,43 @@ describe("patchCanvasJson (D-04, D-05)", () => {
 });
 
 describe("deliverCanvasReply (orchestration)", () => {
+	it.each(["edited away", "> [!claude] q edited"])("leaves a changed node alone, open or closed: %s", async (text) => {
+		const app = new App();
+		const leaf = makeCanvasViewMock("x.canvas", [{ id: "n", text }]);
+		app.workspace.getLeavesOfType = () => [leaf];
+		const reply = () => deliverCanvasReply(app, "x.canvas", "n", "q", buildResponseCallout("q", "answer"));
+
+		expect(await reply()).toEqual({ ok: false, reason: "no-match" });
+		expect(leaf.view.canvas.nodes.get("n").setData).not.toHaveBeenCalled();
+		expect(leaf.view.canvas.requestSave).not.toHaveBeenCalled();
+
+		app.workspace.getLeavesOfType = () => [];
+		const data = JSON.stringify({ nodes: [{ type: "text", id: "n", text }] });
+		app.vault._seed("x.canvas", data);
+		expect(await reply()).toEqual({ ok: false, reason: "no-match" });
+		expect(app.vault._read("x.canvas")).toBe(data);
+	});
+
+	it("skips a longer query during fallback and preserves literal answer text", async () => {
+		const app = new App();
+		const nodes = [
+			{ type: "text", id: "a", text: "> [!claude] q edited" },
+			{ type: "text", id: "b", text: "> [!claude] q" },
+		];
+		const leaf = makeCanvasViewMock("x.canvas", nodes);
+		app.workspace.getLeavesOfType = () => [leaf];
+		const response = buildResponseCallout("q", "Use $& for the whole match");
+		const reply = () => deliverCanvasReply(app, "x.canvas", null, "q", response);
+		expect(await reply()).toEqual({ ok: true });
+		expect(leaf.view.canvas.nodes.get("a").setData).not.toHaveBeenCalled();
+		expect(leaf.view.canvas.nodes.get("b").setData).toHaveBeenCalledWith(expect.objectContaining({ text: response }));
+
+		app.workspace.getLeavesOfType = () => [];
+		app.vault._seed("x.canvas", JSON.stringify({ nodes }));
+		expect(await reply()).toEqual({ ok: true });
+		expect(JSON.parse(app.vault._read("x.canvas")!).nodes).toEqual([nodes[0], { ...nodes[1], text: response }]);
+	});
+
 	it("uses Canvas API when leaf is open", async () => {
 		const mock = makeCanvasViewMock("x.canvas", [
 			{ id: "node-a", text: "> [!claude] what is x" },
